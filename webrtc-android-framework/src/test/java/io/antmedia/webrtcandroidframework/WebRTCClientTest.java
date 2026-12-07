@@ -788,11 +788,93 @@ public class WebRTCClientTest {
         webRTCClient.stop(publishPeer.id);
     }
 
+    private Runnable setUpConferencePublishReconnect(WebRTCClient.PeerInfo publishPeer)
+            throws NoSuchFieldException, IllegalAccessException {
+        setPrivateStringField("roomId", "room1");
+        webRTCClient.createReconnectorRunnables();
+        setPrivateField("publishReconnectionHandler", mock(Handler.class));
+        webRTCClient.getPeersForTest().put(publishPeer.id, publishPeer);
+        webRTCClient.rePublishPlay(publishPeer.id);
+        return (Runnable) getPrivateField("publishReconnectorRunnable");
+    }
+
+    @Test
+    public void testConferencePublishReconnectResendsStopNotSentWhileDisconnected()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+        List<Boolean> stopSentWhileConnected = new ArrayList<>();
+        Mockito.doAnswer(invocation -> stopSentWhileConnected.add(wsHandler.isConnected()))
+                .when(wsHandler).stop(anyString());
+
+        doReturn(false).when(wsHandler).isConnected();
+        reconnector.run();
+        doReturn(true).when(wsHandler).isConnected();
+        reconnector.run();
+
+        assertEquals("stop must reach the server once the websocket is up",
+                Collections.singletonList(true), stopSentWhileConnected);
+    }
+
+    @Test
+    public void testAlreadyPublishingDuringReconnectResendsStop()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+
+        reconnector.run();
+        verify(wsHandler, times(1)).stop(publishPeer.id);
+
+        webRTCClient.onError(publishPeer.id, WebSocketConstants.ALREADY_PUBLISHING);
+        reconnector.run();
+        verify(wsHandler, times(2)).stop(publishPeer.id);
+    }
+
+    @Test
+    public void testNewPeerConnectionIsNotClosedByEarlierWebSocketDrop()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+        reconnector.run();
+
+        // drop raised while no peer connection exists
+        webRTCClient.onWebSocketDisconnected();
+
+        doNothing().when(webRTCClient).createMediaConstraintsInternal();
+        doNothing().when(webRTCClient).createPeerConnectionInternal(publishPeer.id, true);
+        webRTCClient.createPeerConnection(publishPeer.id, true);
+        PeerConnection pc = mock(PeerConnection.class);
+        when(pc.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+        publishPeer.peerConnection = pc;
+
+        reconnector.run();
+        verify(pc, never()).close();
+
+        // a drop while the connection exists still forces re-establishment
+        webRTCClient.onWebSocketDisconnected();
+        reconnector.run();
+        verify(pc).close();
+    }
+
     private void setPrivateStringField(String fieldName, String value)
             throws NoSuchFieldException, IllegalAccessException {
         Field field = WebRTCClient.class.getDeclaredField(fieldName);
         field.setAccessible(true);
         field.set(webRTCClient, value);
+    }
+
+    private void setPrivateField(String fieldName, Object value)
+            throws NoSuchFieldException, IllegalAccessException {
+        Field field = WebRTCClient.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(webRTCClient, value);
+    }
+
+    private Object getPrivateField(String fieldName)
+            throws NoSuchFieldException, IllegalAccessException {
+        Field field = WebRTCClient.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.get(webRTCClient);
     }
 
     @Test

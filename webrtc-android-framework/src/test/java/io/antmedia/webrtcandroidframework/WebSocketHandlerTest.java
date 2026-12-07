@@ -14,11 +14,13 @@ import org.mockito.MockitoAnnotations;
 import org.webrtc.IceCandidate;
 import org.webrtc.SessionDescription;
 
+import java.lang.ref.WeakReference;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.concurrent.Executors;
 
+import de.tavendo.autobahn.WebSocket;
 import de.tavendo.autobahn.WebSocketConnection;
 import de.tavendo.autobahn.WebSocketException;
 import io.antmedia.webrtcandroidframework.websocket.AntMediaSignallingEvents;
@@ -27,6 +29,7 @@ import io.antmedia.webrtcandroidframework.websocket.WebSocketConstants;
 import io.antmedia.webrtcandroidframework.websocket.WebSocketHandler;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.mockito.Mockito.*;
 
 import com.google.gson.Gson;
@@ -465,7 +468,63 @@ public class WebSocketHandlerTest {
         doReturn(ws).when(webSocketHandler).creteWebSocket();
         webSocketHandler.connect(url);
         Thread.sleep(3000);
-        verify(ws,times(1)).connect(new URI(url),webSocketHandler);
+        verify(ws,times(1)).connect(eq(new URI(url)), any(WebSocket.WebSocketConnectionObserver.class));
+    }
+
+    @Test
+    public void testWebSocketObserverIsNotGarbageCollected() throws WebSocketException {
+        // autobahn keeps the observer in a WeakReference
+        WebSocketConnection conn = mock(WebSocketConnection.class);
+        doReturn(conn).when(webSocketHandler).creteWebSocket();
+        ArgumentCaptor<WebSocket.WebSocketConnectionObserver> captor = ArgumentCaptor.forClass(WebSocket.WebSocketConnectionObserver.class);
+        webSocketHandler.connect("ws://localhost:5080/LiveApp/websocket");
+        verify(conn).connect(any(URI.class), captor.capture());
+        WeakReference<WebSocket.WebSocketConnectionObserver> observer = new WeakReference<>(captor.getValue());
+        captor = null;
+        reset(conn);
+
+        for (int i = 0; i < 5 && observer.get() != null; i++) {
+            System.gc();
+        }
+        assertNotNull("observer was garbage collected", observer.get());
+    }
+
+    @Test
+    public void testStaleWebSocketEventsAreIgnored() throws URISyntaxException, WebSocketException {
+        String url = "ws://localhost:5080/LiveApp/websocket";
+        WebSocketConnection oldWs = mock(WebSocketConnection.class);
+        WebSocketConnection newWs = mock(WebSocketConnection.class);
+        doReturn(true).when(webSocketHandler).isConnected();
+        ArgumentCaptor<WebSocket.WebSocketConnectionObserver> oldObserver = ArgumentCaptor.forClass(WebSocket.WebSocketConnectionObserver.class);
+        ArgumentCaptor<WebSocket.WebSocketConnectionObserver> newObserver = ArgumentCaptor.forClass(WebSocket.WebSocketConnectionObserver.class);
+
+        doReturn(oldWs).when(webSocketHandler).creteWebSocket();
+        webSocketHandler.connect(url);
+        verify(oldWs).connect(eq(new URI(url)), oldObserver.capture());
+        doReturn(newWs).when(webSocketHandler).creteWebSocket();
+        webSocketHandler.reconnect();
+        verify(newWs).connect(eq(new URI(url)), newObserver.capture());
+        verify(oldWs, atLeastOnce()).disconnect();
+        reset(oldWs);
+
+        // replaced socket opens, closes and talks late: none of it may reach the listener
+        oldObserver.getValue().onOpen();
+        oldObserver.getValue().onTextMessage("{\"command\":\"start\",\"streamId\":\"stream1\"}");
+        oldObserver.getValue().onClose(WebSocket.WebSocketConnectionObserver.WebSocketCloseNotification.CONNECTION_LOST, "");
+        verify(signallingListener, never()).onWebSocketConnected();
+        verify(signallingListener, never()).onStartStreaming(anyString());
+        verify(signallingListener, never()).onWebSocketDisconnected();
+        assertNotNull(webSocketHandler.pingPongExecutor);
+        // a stale socket that managed to open is closed again
+        verify(oldWs).disconnect();
+
+        newObserver.getValue().onOpen();
+        newObserver.getValue().onTextMessage("{\"command\":\"start\",\"streamId\":\"stream1\"}");
+        newObserver.getValue().onClose(WebSocket.WebSocketConnectionObserver.WebSocketCloseNotification.CONNECTION_LOST, "");
+        verify(signallingListener).onWebSocketConnected();
+        verify(signallingListener).onStartStreaming("stream1");
+        verify(signallingListener).onWebSocketDisconnected();
+        verify(newWs, never()).disconnect();
     }
 
     @Test
