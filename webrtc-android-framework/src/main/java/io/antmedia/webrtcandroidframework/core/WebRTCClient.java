@@ -88,6 +88,7 @@ import io.antmedia.webrtcandroidframework.apprtc.AppRTCAudioManager;
 import io.antmedia.webrtcandroidframework.websocket.AntMediaSignallingEvents;
 import io.antmedia.webrtcandroidframework.websocket.Broadcast;
 import io.antmedia.webrtcandroidframework.websocket.Subscriber;
+import io.antmedia.webrtcandroidframework.websocket.WebSocketConstants;
 import io.antmedia.webrtcandroidframework.websocket.WebSocketHandler;
 
 public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
@@ -297,7 +298,8 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                             + ", stopAlreadySent=" + publishReconnection.isStopSent()
                             + ", webSocketReconnectRequested="
                             + publishReconnection.isWebSocketReconnectRequested());
-                    if (!publishReconnection.isStopSent()) {
+                    // stop is dropped while the socket is down, so only then count it as sent
+                    if (!publishReconnection.isStopSent() && wsHandler.isConnected()) {
                         wsHandler.stop(peerInfo.id);
                         publishReconnection.markStopSent();
                     }
@@ -1813,6 +1815,10 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
             if (config.webRTCListener != null) {
                 config.webRTCListener.onError(definition, streamId);
             }
+            // server still holds the old publish session: stop it again on the next attempt
+            if (WebSocketConstants.ALREADY_PUBLISHING.equals(definition)) {
+                publishReconnection.clearStopSent();
+            }
         });
 
         if (definition.equals("no_stream_exist")) {
@@ -1956,6 +1962,13 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     public void createPeerConnection(String streamId, boolean createLocalTrack) {
+        // a websocket drop seen before this connection existed must not close it
+        PeerInfo peerInfo = peers.get(streamId);
+        if (peerInfo != null && peerInfo.mode == Mode.PUBLISH) {
+            publishReconnection.clearForced();
+        } else if (peerInfo != null && peerInfo.mode == Mode.PLAY) {
+            playReconnection.clearForced();
+        }
         executor.execute(() -> {
             try {
                 createMediaConstraintsInternal();

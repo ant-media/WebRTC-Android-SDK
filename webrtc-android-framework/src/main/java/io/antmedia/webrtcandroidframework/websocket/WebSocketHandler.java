@@ -13,6 +13,7 @@ import org.webrtc.SessionDescription;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +35,7 @@ public class WebSocketHandler implements WebSocket.WebSocketConnectionObserver {
     private static final int CLOSE_TIMEOUT = 1000;
 
     private WebSocketConnection ws;
+    private final List<ConnectionObserver> liveObservers = new ArrayList<>();
     private final Handler handler;
     private String wsServerUrl;
     private final Object closeEventLock = new Object();
@@ -71,10 +73,16 @@ public class WebSocketHandler implements WebSocket.WebSocketConnectionObserver {
             return;
         wsServerUrl = wsUrl;
 
+        if (ws != null) {
+            ws.disconnect();
+        }
         ws = creteWebSocket();
         //Thread connectorThread = new Thread(() -> {
             try {
-                ws.connect(new URI(wsServerUrl), this);
+                ConnectionObserver observer = new ConnectionObserver(ws);
+                // autobahn holds observers weakly; keep each one until its socket closes
+                liveObservers.add(observer);
+                ws.connect(new URI(wsServerUrl), observer);
             } catch (WebSocketException e) {
                 e.printStackTrace();
                 disconnect(false);
@@ -134,10 +142,56 @@ public class WebSocketHandler implements WebSocket.WebSocketConnectionObserver {
         }
 
         Log.d(TAG, "Recreating WebSocket connection.");
-        if (ws != null) {
-            ws.disconnect();
-        }
         connect(wsServerUrl);
+    }
+
+    // Forwards events only while its connection is the current one; a replaced socket shares nothing with the new one.
+    private class ConnectionObserver implements WebSocket.WebSocketConnectionObserver {
+        private final WebSocketConnection connection;
+
+        ConnectionObserver(WebSocketConnection connection) {
+            this.connection = connection;
+        }
+
+        private boolean isStale(String event) {
+            if (connection == ws) {
+                return false;
+            }
+            Log.i(TAG, "Ignoring " + event + " from stale WebSocket");
+            return true;
+        }
+
+        @Override
+        public void onOpen() {
+            if (isStale("onOpen")) {
+                connection.disconnect();
+                return;
+            }
+            WebSocketHandler.this.onOpen();
+        }
+
+        @Override
+        public void onClose(WebSocketCloseNotification code, String reason) {
+            liveObservers.remove(this);
+            if (!isStale("onClose")) {
+                WebSocketHandler.this.onClose(code, reason);
+            }
+        }
+
+        @Override
+        public void onTextMessage(String payload) {
+            if (!isStale("onTextMessage")) {
+                WebSocketHandler.this.onTextMessage(payload);
+            }
+        }
+
+        @Override
+        public void onRawTextMessage(byte[] payload) {
+        }
+
+        @Override
+        public void onBinaryMessage(byte[] payload) {
+        }
     }
 
     public void checkIfCalledOnValidThread() {

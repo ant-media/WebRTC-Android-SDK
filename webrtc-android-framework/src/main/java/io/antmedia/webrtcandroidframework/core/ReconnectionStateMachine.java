@@ -36,6 +36,10 @@ final class ReconnectionStateMachine {
         forced = true;
     }
 
+    void clearForced() {
+        forced = false;
+    }
+
     boolean isForced() {
         return forced;
     }
@@ -50,6 +54,10 @@ final class ReconnectionStateMachine {
 
     void markStopSent() {
         stopSent = true;
+    }
+
+    void clearStopSent() {
+        stopSent = false;
     }
 
     int getAttemptCount() {
