@@ -81,7 +81,7 @@ jobs:
         sed -i "s|RUNNER_ORG=\"[^\"]*\"|RUNNER_ORG=\"$REPO\"|g" user_data.sh
         SERVER_ID="${{ steps.set-server-id.outputs.server_id }}"
         echo $SERVER_ID
-        openstack server create --flavor "$INSTANCE_TYPE" --image "$IMAGE_ID" --key-name ovh --security-group default --user-data user_data.sh --network Ext-Net $SERVER_ID
+        openstack server create --flavor "$INSTANCE_TYPE" --image "$IMAGE_ID" --key-name davut_ovh --security-group default --user-data user_data.sh --network Ext-Net $SERVER_ID
         echo "Server creation initiated."
  
         STATUS=$(openstack server show $SERVER_ID -f value -c status)
