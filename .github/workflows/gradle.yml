@@ -24,8 +24,6 @@ jobs:
 
   setup-runner:
     runs-on: ubuntu-latest
-    outputs:
-      runner_name: ${{ steps.provision.outputs.runner_name }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@v2
@@ -41,14 +39,12 @@ jobs:
         echo "$HOME/.venv-openstack/bin" >> "$GITHUB_PATH"
 
     - name: Create Android runner
-      id: provision
       timeout-minutes: 10
       env:
         GH_TOKEN: ${{ secrets.G_TOKEN }}
       run: |
         set -euo pipefail
         name="android-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        echo "runner_name=$name" >> "$GITHUB_OUTPUT"
         api="repos/$GITHUB_REPOSITORY/actions/runners"
         archive=$(gh api "$api/downloads" | jq -er 'first(.[] | select(.os == "linux" and .architecture == "x64") | .download_url)')
         token=$(gh api -X POST "$api/registration-token" | jq -er .token)
@@ -69,7 +65,7 @@ jobs:
       timeout-minutes: 11
       env:
         GH_TOKEN: ${{ secrets.G_TOKEN }}
-        RUNNER_LABEL: ${{ steps.provision.outputs.runner_name }}
+        RUNNER_LABEL: android-${{ github.run_id }}-${{ github.run_attempt }}
       run: |
         set -euo pipefail
         for attempt in {1..60}; do
@@ -84,7 +80,7 @@ jobs:
 
   unit-tests:
     needs: setup-runner
-    runs-on: ${{ needs.setup-runner.outputs.runner_name }}
+    runs-on: android-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v3
       - name: Configure Android SDK environment
@@ -356,9 +352,9 @@ jobs:
   clean:
     needs: [setup-runner, unit-tests]
     runs-on: ubuntu-latest
-    if: always() && needs.setup-runner.outputs.runner_name != ''
+    if: always()
     env:
-      RUNNER_LABEL: ${{ needs.setup-runner.outputs.runner_name }}
+      RUNNER_LABEL: android-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
     - name: Delete runner if still registered
       env:
