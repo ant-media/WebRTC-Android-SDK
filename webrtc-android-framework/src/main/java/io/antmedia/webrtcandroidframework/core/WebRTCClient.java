@@ -554,6 +554,8 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                 Log.d(TAG, "IceConnectionState: " + newState);
                 if (newState == PeerConnection.IceConnectionState.CONNECTED) {
                     onIceConnected(streamId);
+                } else if (newState == PeerConnection.IceConnectionState.COMPLETED) {
+                    completeReconnectionIfReady();
                 } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED || newState == PeerConnection.IceConnectionState.CLOSED) {
                     onIceDisconnected(streamId);
                 } else if (newState == PeerConnection.IceConnectionState.FAILED) {
@@ -1385,6 +1387,7 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     public void onIceConnected(String streamId) {
+        completeReconnectionIfReady();
         final long delta = System.currentTimeMillis() - callStartedTimeMs;
         this.handler.post(() -> {
             Log.d(TAG, "ICE connected, delay=" + delta + "ms");
@@ -1469,9 +1472,13 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     private boolean isAllPeersConnected() {
+        if (peers.isEmpty()) {
+            return false;
+        }
         for (Map.Entry<String, PeerInfo> entry : peers.entrySet()) {
             PeerConnection peerConnection = entry.getValue().peerConnection;
-            if (!isPeerConnected(peerConnection)) {
+            if (!isPeerConnected(peerConnection)
+                    || peerConnection.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) {
                 return false;
             }
         }
@@ -1523,6 +1530,12 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
             return;
         }
 
+        completeReconnectionIfReady();
+        streamStoppedByUser = false;
+    }
+
+    // Peer and ICE callbacks share the WebRTC executor, but either can arrive last.
+    private void completeReconnectionIfReady() {
         if (config.reconnectionEnabled && isReconnectionInProgress() && isAllPeersConnected()) {
             Log.i(TAG, "All peers reconnected. Reconnection completed successfully.");
             publishReconnection.reset();
@@ -1536,7 +1549,6 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                 }
             });
         }
-        streamStoppedByUser = false;
     }
 
     public void onPeerConnectionClosed() {

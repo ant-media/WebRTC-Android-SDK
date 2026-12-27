@@ -735,6 +735,55 @@ public class WebRTCClientTest {
     }
 
     @Test
+    public void testConferenceReconnectWithLateIce() throws ReflectiveOperationException {
+        checkConferenceReconnectOrder(true);
+    }
+
+    @Test
+    public void testConferenceReconnectWithLatePeerConnection() throws ReflectiveOperationException {
+        checkConferenceReconnectOrder(false);
+    }
+
+    private void checkConferenceReconnectOrder(boolean iceLast) throws ReflectiveOperationException {
+        doNothing().when(webRTCClient).enableStatsEvents(anyString(), anyBoolean(), anyInt());
+        setPrivateStringField("roomId", "room1");
+        WebRTCClient.PeerInfo publish = new WebRTCClient.PeerInfo("publisher", WebRTCClient.Mode.PUBLISH);
+        WebRTCClient.PeerInfo play = new WebRTCClient.PeerInfo("room1", WebRTCClient.Mode.PLAY);
+        publish.peerConnection = mock(PeerConnection.class);
+        play.peerConnection = mock(PeerConnection.class);
+        when(play.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+        when(play.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.COMPLETED);
+        webRTCClient.getPeersForTest().put(publish.id, publish);
+        webRTCClient.getPeersForTest().put(play.id, play);
+        webRTCClient.rePublishPlay(publish.id);
+        webRTCClient.rePublishPlay(play.id);
+
+        if (iceLast) {
+            when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+            when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CHECKING);
+            webRTCClient.onConnected(publish.id);
+        } else {
+            when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTING);
+            when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+            webRTCClient.onIceConnected(publish.id);
+        }
+        assertTrue(webRTCClient.isReconnectionInProgress());
+        verify(listener, never()).onReconnectionSuccess();
+
+        when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+        when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+        if (iceLast) {
+            webRTCClient.onIceConnected(publish.id);
+        } else {
+            webRTCClient.onConnected(publish.id);
+        }
+        assertFalse(webRTCClient.isReconnectionInProgress());
+        webRTCClient.onIceConnected(publish.id);
+        webRTCClient.onConnected(publish.id);
+        verify(listener, times(1)).onReconnectionSuccess();
+    }
+
+    @Test
     public void testConferenceReconnectWaitsForPlayIceConnection()
             throws NoSuchFieldException, IllegalAccessException {
         setPrivateStringField("roomId", "room1");

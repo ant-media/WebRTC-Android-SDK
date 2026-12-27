@@ -396,38 +396,53 @@ public class ConferenceActivityTest {
             activity.sendBroadcast(new Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));
         });
 
-        onView(withId(R.id.join_conference_button)).check(matches(withText("Join Conference")));
-        onView(withId(R.id.join_conference_button)).perform(click());
+        RemoteConferenceParticipant participant = null;
+        boolean joined = false;
+        try {
+            onView(withId(R.id.join_conference_button)).check(matches(withText("Join Conference")));
+            onView(withId(R.id.join_conference_button)).perform(click());
 
-        RemoteConferenceParticipant participant = RemoteConferenceParticipant.addConferenceParticipant(roomName, runningTest);
+            joined = true;
+            participant = RemoteConferenceParticipant.addConferenceParticipant(roomName, runningTest);
 
-        Thread.sleep(10000);
-        onView(withId(R.id.broadcasting_text_view))
-                .check(matches(withText(R.string.live)));
+            Thread.sleep(10000);
+            onView(withId(R.id.broadcasting_text_view))
+                    .check(matches(withText(R.string.live)));
 
-        int[] disconnectDurationsMs = {1000, 3000, 5000, 7000, 10000, 1000, 3000, 5000, 7000, 10000};
-        for (int cycle = 0; cycle < disconnectDurationsMs.length; cycle++) {
-            int cycleNumber = cycle + 1;
-            int disconnectDurationMs = disconnectDurationsMs[cycle];
-            Log.i(TAG, "Reconnect stress cycle " + cycleNumber
-                    + ": disconnecting for " + disconnectDurationMs + " ms");
+            int[] disconnectDurationsMs = {1000, 3000, 5000, 7000, 10000, 1000, 3000, 5000, 7000, 10000};
+            for (int cycle = 0; cycle < disconnectDurationsMs.length; cycle++) {
+                int cycleNumber = cycle + 1;
+                int disconnectDurationMs = disconnectDurationsMs[cycle];
+                Log.i(TAG, "Reconnect stress cycle " + cycleNumber
+                        + ": disconnecting for " + disconnectDurationMs + " ms");
 
-            disconnectInternet();
-            Thread.sleep(disconnectDurationMs);
-            connectInternet();
+                disconnectInternet();
+                try {
+                    Thread.sleep(disconnectDurationMs);
+                } finally {
+                    connectInternet();
+                }
 
-            Log.i(TAG, "Reconnect stress cycle " + cycleNumber
-                    + ": internet restored, waiting up to " + RECONNECT_TIMEOUT_MS + " ms for Live");
-            waitForBroadcastStatus(R.string.live, RECONNECT_TIMEOUT_MS, cycleNumber);
+                Log.i(TAG, "Reconnect stress cycle " + cycleNumber
+                        + ": internet restored, waiting up to " + RECONNECT_TIMEOUT_MS + " ms for Live");
+                waitForBroadcastStatus(R.string.live, RECONNECT_TIMEOUT_MS, cycleNumber);
+            }
+
+            onView(withId(R.id.join_conference_button)).perform(click());
+            joined = false;
+            Thread.sleep(3000);
+            onView(withId(R.id.broadcasting_text_view))
+                    .check(matches(withText(R.string.disconnected)));
+        } finally {
+            IdlingRegistry.getInstance().unregister(mIdlingResource);
+            if (joined) {
+                conferenceActivityScenarioRule.getScenario().onActivity(activity ->
+                        activity.getWebRTCClient().leaveFromConference(roomName));
+            }
+            if (participant != null) {
+                participant.leave();
+            }
         }
-
-        onView(withId(R.id.join_conference_button)).perform(click());
-        Thread.sleep(3000);
-        onView(withId(R.id.broadcasting_text_view))
-                .check(matches(withText(R.string.disconnected)));
-
-        participant.leave();
-        IdlingRegistry.getInstance().unregister(mIdlingResource);
     }
 
     private void waitForBroadcastStatus(int expectedStatusResId, long timeoutMs, int cycleNumber)
