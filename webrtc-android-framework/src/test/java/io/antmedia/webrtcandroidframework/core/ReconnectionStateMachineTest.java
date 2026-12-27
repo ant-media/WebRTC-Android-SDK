@@ -41,6 +41,21 @@ public class ReconnectionStateMachineTest {
     }
 
     @Test
+    public void testClearStopSentAndForced() {
+        ReconnectionStateMachine state = new ReconnectionStateMachine();
+        state.schedule();
+        state.markStopSent();
+        state.forceNextAttempt();
+
+        state.clearStopSent();
+        state.clearForced();
+
+        assertFalse(state.isStopSent());
+        assertFalse(state.isForced());
+        assertTrue(state.isActive());
+    }
+
+    @Test
     public void testForceIsPreservedWhileReconnectIsScheduled() {
         ReconnectionStateMachine state = new ReconnectionStateMachine();
 

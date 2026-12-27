@@ -735,6 +735,55 @@ public class WebRTCClientTest {
     }
 
     @Test
+    public void testConferenceReconnectWithLateIce() throws ReflectiveOperationException {
+        checkConferenceReconnectOrder(true);
+    }
+
+    @Test
+    public void testConferenceReconnectWithLatePeerConnection() throws ReflectiveOperationException {
+        checkConferenceReconnectOrder(false);
+    }
+
+    private void checkConferenceReconnectOrder(boolean iceLast) throws ReflectiveOperationException {
+        doNothing().when(webRTCClient).enableStatsEvents(anyString(), anyBoolean(), anyInt());
+        setPrivateStringField("roomId", "room1");
+        WebRTCClient.PeerInfo publish = new WebRTCClient.PeerInfo("publisher", WebRTCClient.Mode.PUBLISH);
+        WebRTCClient.PeerInfo play = new WebRTCClient.PeerInfo("room1", WebRTCClient.Mode.PLAY);
+        publish.peerConnection = mock(PeerConnection.class);
+        play.peerConnection = mock(PeerConnection.class);
+        when(play.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+        when(play.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.COMPLETED);
+        webRTCClient.getPeersForTest().put(publish.id, publish);
+        webRTCClient.getPeersForTest().put(play.id, play);
+        webRTCClient.rePublishPlay(publish.id);
+        webRTCClient.rePublishPlay(play.id);
+
+        if (iceLast) {
+            when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+            when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CHECKING);
+            webRTCClient.onConnected(publish.id);
+        } else {
+            when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTING);
+            when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+            webRTCClient.onIceConnected(publish.id);
+        }
+        assertTrue(webRTCClient.isReconnectionInProgress());
+        verify(listener, never()).onReconnectionSuccess();
+
+        when(publish.peerConnection.connectionState()).thenReturn(PeerConnection.PeerConnectionState.CONNECTED);
+        when(publish.peerConnection.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+        if (iceLast) {
+            webRTCClient.onIceConnected(publish.id);
+        } else {
+            webRTCClient.onConnected(publish.id);
+        }
+        assertFalse(webRTCClient.isReconnectionInProgress());
+        webRTCClient.onIceConnected(publish.id);
+        webRTCClient.onConnected(publish.id);
+        verify(listener, times(1)).onReconnectionSuccess();
+    }
+
+    @Test
     public void testConferenceReconnectWaitsForPlayIceConnection()
             throws NoSuchFieldException, IllegalAccessException {
         setPrivateStringField("roomId", "room1");
@@ -788,11 +837,93 @@ public class WebRTCClientTest {
         webRTCClient.stop(publishPeer.id);
     }
 
+    private Runnable setUpConferencePublishReconnect(WebRTCClient.PeerInfo publishPeer)
+            throws NoSuchFieldException, IllegalAccessException {
+        setPrivateStringField("roomId", "room1");
+        webRTCClient.createReconnectorRunnables();
+        setPrivateField("publishReconnectionHandler", mock(Handler.class));
+        webRTCClient.getPeersForTest().put(publishPeer.id, publishPeer);
+        webRTCClient.rePublishPlay(publishPeer.id);
+        return (Runnable) getPrivateField("publishReconnectorRunnable");
+    }
+
+    @Test
+    public void testConferencePublishReconnectResendsStopNotSentWhileDisconnected()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+        List<Boolean> stopSentWhileConnected = new ArrayList<>();
+        Mockito.doAnswer(invocation -> stopSentWhileConnected.add(wsHandler.isConnected()))
+                .when(wsHandler).stop(anyString());
+
+        doReturn(false).when(wsHandler).isConnected();
+        reconnector.run();
+        doReturn(true).when(wsHandler).isConnected();
+        reconnector.run();
+
+        assertEquals("stop must reach the server once the websocket is up",
+                Collections.singletonList(true), stopSentWhileConnected);
+    }
+
+    @Test
+    public void testAlreadyPublishingDuringReconnectResendsStop()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+
+        reconnector.run();
+        verify(wsHandler, times(1)).stop(publishPeer.id);
+
+        webRTCClient.onError(publishPeer.id, WebSocketConstants.ALREADY_PUBLISHING);
+        reconnector.run();
+        verify(wsHandler, times(2)).stop(publishPeer.id);
+    }
+
+    @Test
+    public void testNewPeerConnectionIsNotClosedByEarlierWebSocketDrop()
+            throws NoSuchFieldException, IllegalAccessException {
+        WebRTCClient.PeerInfo publishPeer = new WebRTCClient.PeerInfo("publishStream", WebRTCClient.Mode.PUBLISH);
+        Runnable reconnector = setUpConferencePublishReconnect(publishPeer);
+        reconnector.run();
+
+        // drop raised while no peer connection exists
+        webRTCClient.onWebSocketDisconnected();
+
+        doNothing().when(webRTCClient).createMediaConstraintsInternal();
+        doNothing().when(webRTCClient).createPeerConnectionInternal(publishPeer.id, true);
+        webRTCClient.createPeerConnection(publishPeer.id, true);
+        PeerConnection pc = mock(PeerConnection.class);
+        when(pc.iceConnectionState()).thenReturn(PeerConnection.IceConnectionState.CONNECTED);
+        publishPeer.peerConnection = pc;
+
+        reconnector.run();
+        verify(pc, never()).close();
+
+        // a drop while the connection exists still forces re-establishment
+        webRTCClient.onWebSocketDisconnected();
+        reconnector.run();
+        verify(pc).close();
+    }
+
     private void setPrivateStringField(String fieldName, String value)
             throws NoSuchFieldException, IllegalAccessException {
         Field field = WebRTCClient.class.getDeclaredField(fieldName);
         field.setAccessible(true);
         field.set(webRTCClient, value);
+    }
+
+    private void setPrivateField(String fieldName, Object value)
+            throws NoSuchFieldException, IllegalAccessException {
+        Field field = WebRTCClient.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(webRTCClient, value);
+    }
+
+    private Object getPrivateField(String fieldName)
+            throws NoSuchFieldException, IllegalAccessException {
+        Field field = WebRTCClient.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.get(webRTCClient);
     }
 
     @Test

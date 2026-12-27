@@ -88,6 +88,7 @@ import io.antmedia.webrtcandroidframework.apprtc.AppRTCAudioManager;
 import io.antmedia.webrtcandroidframework.websocket.AntMediaSignallingEvents;
 import io.antmedia.webrtcandroidframework.websocket.Broadcast;
 import io.antmedia.webrtcandroidframework.websocket.Subscriber;
+import io.antmedia.webrtcandroidframework.websocket.WebSocketConstants;
 import io.antmedia.webrtcandroidframework.websocket.WebSocketHandler;
 
 public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
@@ -297,7 +298,8 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                             + ", stopAlreadySent=" + publishReconnection.isStopSent()
                             + ", webSocketReconnectRequested="
                             + publishReconnection.isWebSocketReconnectRequested());
-                    if (!publishReconnection.isStopSent()) {
+                    // stop is dropped while the socket is down, so only then count it as sent
+                    if (!publishReconnection.isStopSent() && wsHandler.isConnected()) {
                         wsHandler.stop(peerInfo.id);
                         publishReconnection.markStopSent();
                     }
@@ -552,6 +554,8 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                 Log.d(TAG, "IceConnectionState: " + newState);
                 if (newState == PeerConnection.IceConnectionState.CONNECTED) {
                     onIceConnected(streamId);
+                } else if (newState == PeerConnection.IceConnectionState.COMPLETED) {
+                    completeReconnectionIfReady();
                 } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED || newState == PeerConnection.IceConnectionState.CLOSED) {
                     onIceDisconnected(streamId);
                 } else if (newState == PeerConnection.IceConnectionState.FAILED) {
@@ -1383,6 +1387,7 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     public void onIceConnected(String streamId) {
+        completeReconnectionIfReady();
         final long delta = System.currentTimeMillis() - callStartedTimeMs;
         this.handler.post(() -> {
             Log.d(TAG, "ICE connected, delay=" + delta + "ms");
@@ -1467,9 +1472,13 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     private boolean isAllPeersConnected() {
+        if (peers.isEmpty()) {
+            return false;
+        }
         for (Map.Entry<String, PeerInfo> entry : peers.entrySet()) {
             PeerConnection peerConnection = entry.getValue().peerConnection;
-            if (!isPeerConnected(peerConnection)) {
+            if (!isPeerConnected(peerConnection)
+                    || peerConnection.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) {
                 return false;
             }
         }
@@ -1521,6 +1530,12 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
             return;
         }
 
+        completeReconnectionIfReady();
+        streamStoppedByUser = false;
+    }
+
+    // Peer and ICE callbacks share the WebRTC executor, but either can arrive last.
+    private void completeReconnectionIfReady() {
         if (config.reconnectionEnabled && isReconnectionInProgress() && isAllPeersConnected()) {
             Log.i(TAG, "All peers reconnected. Reconnection completed successfully.");
             publishReconnection.reset();
@@ -1534,7 +1549,6 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
                 }
             });
         }
-        streamStoppedByUser = false;
     }
 
     public void onPeerConnectionClosed() {
@@ -1813,6 +1827,10 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
             if (config.webRTCListener != null) {
                 config.webRTCListener.onError(definition, streamId);
             }
+            // server still holds the old publish session: stop it again on the next attempt
+            if (WebSocketConstants.ALREADY_PUBLISHING.equals(definition)) {
+                publishReconnection.clearStopSent();
+            }
         });
 
         if (definition.equals("no_stream_exist")) {
@@ -1956,6 +1974,13 @@ public class WebRTCClient implements IWebRTCClient, AntMediaSignallingEvents {
     }
 
     public void createPeerConnection(String streamId, boolean createLocalTrack) {
+        // a websocket drop seen before this connection existed must not close it
+        PeerInfo peerInfo = peers.get(streamId);
+        if (peerInfo != null && peerInfo.mode == Mode.PUBLISH) {
+            publishReconnection.clearForced();
+        } else if (peerInfo != null && peerInfo.mode == Mode.PLAY) {
+            playReconnection.clearForced();
+        }
         executor.execute(() -> {
             try {
                 createMediaConstraintsInternal();
